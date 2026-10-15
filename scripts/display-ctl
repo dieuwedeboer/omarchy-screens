@@ -570,6 +570,7 @@ def merge_drm_connected(monitors):
 
 def snapshot():
     raw = hypr_json(["monitors", "all"]) or []
+    names_by_id = {str(m.get("id")): m.get("name") or "" for m in raw}
     monitors = []
     saw_placeholder = False
     for mon in raw:
@@ -600,6 +601,7 @@ def snapshot():
         mirror = mon.get("mirrorOf") or ""
         if mirror == "none":
             mirror = ""
+        mirror = names_by_id.get(str(mirror), mirror)
         vrr = vrr_mode(mon)
         cm = mon.get("colorManagementPreset") or "srgb"
         bitdepth = clean_bitdepth(caps.get("bitdepth"), 8)

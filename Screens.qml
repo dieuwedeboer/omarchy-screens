@@ -85,6 +85,9 @@ Panel {
   property int revertLeft: 20
   onRevertLeftChanged: if (root.careService) root.careService.revertLeft = root.revertLeft
   property var liveMonitors: []
+  // True while the panel is hidden so an apply can remove an output under it.
+  property bool stowed: false
+  property var stowedProc: null
   property int liveTextPx: 12
   readonly property var textSizeStops: [9, 10, 11, 12, 14, 16, 20]
 
@@ -472,6 +475,8 @@ Panel {
       ? [root.ctl, "apply", "--preview", payload]
       : [root.ctl, "apply", payload]
     root.applying = true
+    var removing = root.removesOutput(root.liveMonitors, root.monitors)
+    if (removing) root.stowPanel()
     if (preview) {
       root.pendingConfirm = true
       root.revertLeft = 20
@@ -483,7 +488,55 @@ Panel {
       root.startResumeRetry()
       if (!root.opened) root.open()
     }
-    applyProc.running = true
+    root.runAfterStow(applyProc)
+  }
+
+  function activeOutputNames(list) {
+    var out = ({})
+    for (var i = 0; i < (list ? list.length : 0); i++) {
+      var m = list[i]
+      if (m && m.enabled && !m.mirror) out[String(m.name)] = true
+    }
+    return out
+  }
+
+  function removesOutput(from, to) {
+    var before = root.activeOutputNames(from)
+    var after = root.activeOutputNames(to)
+    for (var name in before) {
+      if (!after[name]) return true
+    }
+    return false
+  }
+
+  // Quickshell 0.3.1 turns a layer surface whose output is removed into an
+  // xdg_toplevel with no screen, and Qt then crashes on its first configure
+  // (quickshell#1133). KeyboardPanel keeps a dismiss surface on every other
+  // output while open, so hide the panel before the output goes.
+  function stowPanel() {
+    root.stowed = true
+    root.identifying = false
+    unstowTimer.stop()
+    if (root.opened) root.controller.hide()
+  }
+
+  function runAfterStow(proc) {
+    if (!root.stowed) {
+      proc.running = true
+      return
+    }
+    root.stowedProc = proc
+    stowDelay.restart()
+  }
+
+  function settleStow() {
+    if (root.stowed) unstowTimer.restart()
+  }
+
+  function unstowPanel() {
+    if (stowDelay.running || applyProc.running || revertProc.running) return
+    root.stowed = false
+    if (root.stickyPanel || root.pendingConfirm) root.startResumeRetry()
   }
 
   function claimPanelOwner() {
@@ -528,7 +581,7 @@ Panel {
       root.careService.panelWanted = true
       if (root.isPanelOwner()) root.careService.panelMapped = true
     }
-    root.controller.show()
+    if (!root.stowed) root.controller.show()
     root.refresh()
   }
 
@@ -601,7 +654,7 @@ Panel {
   }
 
   function forceShowPanel() {
-    if (!root.stickyPanel) return
+    if (!root.stickyPanel || root.stowed) return
     var win = root.barWindow()
     if (!win || !win.screen) return
     if (root.isPanelOwner()) {
@@ -649,6 +702,7 @@ Panel {
     revertTick.stop()
     root.pendingConfirm = false
     root.layoutDirty = false
+    var removing = root.removesOutput(root.monitors, root.liveMonitors)
     if (root.liveMonitors && root.liveMonitors.length)
       root.monitors = Model.clone(root.liveMonitors)
     root.restoreLiveTextSize()
@@ -656,7 +710,8 @@ Panel {
     revertProc.command = [root.ctl, "revert"]
     root.applying = true
     root.armDismissGuard()
-    revertProc.running = true
+    if (removing) root.stowPanel()
+    root.runAfterStow(revertProc)
   }
 
   function resizeSelected(mutator) {
@@ -911,7 +966,9 @@ Panel {
     }
     applyProc.command = [root.ctl, "profile", "apply", name]
     root.applying = true
-    applyProc.running = true
+    // A profile can mirror or disable any output, and only display-ctl knows.
+    root.stowPanel()
+    root.runAfterStow(applyProc)
   }
 
   function setAutoSwitch(on) {
@@ -1315,6 +1372,29 @@ Panel {
     interval: 2500
   }
 
+  // Covers KeyboardPanel's 140ms fade, after which its surface is unmapped.
+  Timer {
+    id: stowDelay
+    interval: 300
+    onTriggered: {
+      var proc = root.stowedProc
+      root.stowedProc = null
+      if (proc && !proc.running) proc.running = true
+    }
+  }
+
+  // Hyprland removes outputs after the reload; wait for the screen list to settle.
+  Timer {
+    id: unstowTimer
+    interval: 1200
+    onTriggered: root.unstowPanel()
+  }
+
+  Connections {
+    target: Quickshell
+    function onScreensChanged() { root.settleStow() }
+  }
+
   Timer {
     id: resumeRetry
     interval: 200
@@ -1363,6 +1443,7 @@ Panel {
     }
     onExited: function(code) {
       root.applying = false
+      root.settleStow()
       if (code !== 0) root.refresh()
     }
   }
@@ -1392,6 +1473,7 @@ Panel {
       }
     }
     onExited: function(code) {
+      root.settleStow()
       if (code !== 0) {
         root.applying = false
         root.refresh()

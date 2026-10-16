@@ -1922,7 +1922,6 @@ def workspace_rule_lines(monitors, primary=""):
             fields = [
                 'workspace = "%d"' % ws,
                 "monitor = %s" % lua_str(output),
-                "persistent = true",
             ]
             if i == 0:
                 fields.append("default = true")
